@@ -185,7 +185,7 @@ class TableStateTracker:
                 self._log("empty", ts)
                 self.state = "empty"
 
-        if person_present and self.state == "occupied":
+        if self.state == "occupied":
             return "occupied"
         if person_present and self.state == "empty":
             return "approach"
@@ -286,11 +286,19 @@ def run(video_path: str, select_roi: bool, use_yolo: bool, output_path: str, dem
         x, y, w, h = (190, 180, 330, 250) if demo_mode else (W // 6, H // 4, W // 3, H // 2)
         print(f"[INFO] roi по умолчанию: x={x}, y={y}, w={w}, h={h}  (для ручного выбора: --roi)")
 
+    if w <= 0 or h <= 0:
+        cap.release()
+        raise ValueError("ROI must have positive dimensions")
+
     roi_xyxy = (x, y, x + w, y + h)
 
     detector = Detector(use_yolo=use_yolo and not demo_mode)
     tracker  = TableStateTracker(fps=src_fps)
     writer   = cv2.VideoWriter(output_path, cv2.VideoWriter_fourcc(*"mp4v"), src_fps, (W, H))
+
+    if not writer.isOpened():
+        cap.release()
+        raise RuntimeError(f"Could not open video output: {output_path}")
 
     frame_no            = 0
     fps_counter         = 0
@@ -313,7 +321,8 @@ def run(video_path: str, select_roi: bool, use_yolo: bool, output_path: str, dem
             t_fps_start = time.time()
 
         person_present, frame = detector.person_in_roi(frame, roi_xyxy)
-        visual_state          = tracker.update(person_present, frame_no)
+        event_count_before = len(tracker.events)
+        visual_state = tracker.update(person_present, frame_no)
 
         draw_roi(frame, (x, y, w, h), visual_state)
 
@@ -326,7 +335,9 @@ def run(video_path: str, select_roi: bool, use_yolo: bool, output_path: str, dem
         cv2.rectangle(frame, (0, H - 5), (progress, H), (0, 180, 255), -1)
 
         # сохраняем один кадр момента когда стол освободился — для отчёта
-        if not problem_frame_saved and visual_state == "empty" and len(tracker.events) >= 2:
+        if (not problem_frame_saved and visual_state == "empty"
+                and len(tracker.events) > event_count_before
+                and tracker.events[-1]["event"] == "empty"):
             cv2.imwrite("problem_frame.jpg", frame)
             problem_frame_saved = True
             print("[INFO] сохранён кадр перехода: problem_frame.jpg")
